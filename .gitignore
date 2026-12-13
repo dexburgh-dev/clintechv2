@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+build/
+coverage/
+.env*.local
+!.env.local.example
+*.tsbuildinfo
+
+supabase/.temp/
+bundle_part*.txt
+
+.env*
+.env.local
+.next/
+node_modules/
