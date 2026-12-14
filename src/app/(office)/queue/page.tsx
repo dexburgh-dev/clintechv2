@@ -26,6 +26,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Settings2,
   ShieldCheck,
   Stethoscope,
   Unlock,
@@ -35,6 +36,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import CaseThread, { MessageKind } from '@/components/CaseThread';
+import { PracticeSettingsModal } from '@/components/PracticeSettingsModal';
 
 type CaseStatus = 'DRAFT' | 'SUBMITTED' | 'IN_REVIEW' | 'QUERIED' | 'BILLED' | string;
 
@@ -184,6 +186,7 @@ export default function OfficeQueuePage() {
 
   // Bureau MB-OFC-... key activation modal / lock screen
   const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
+  const [showPracticeSettings, setShowPracticeSettings] = useState<boolean>(false);
   const [officeKeyInput, setOfficeKeyInput] = useState<string>('');
   const [activatingKey, setActivatingKey] = useState<boolean>(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -819,6 +822,15 @@ export default function OfficeQueuePage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPracticeSettings(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:border-[#00D2C6]/40 hover:text-white transition"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-[#00D2C6]" />
+              <span>Practice Setup</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1654,6 +1666,17 @@ export default function OfficeQueuePage() {
           </div>
         </div>
       )}
+      {/* Practice & Capture Field Setup Modal */}
+      <PracticeSettingsModal
+        open={showPracticeSettings}
+        onClose={() => setShowPracticeSettings(false)}
+        userId={userId}
+        userEmail={userEmail || ""}
+        onSaved={() => {
+          void loadSessionAndProfile();
+        }}
+      />
+
     </div>
   );
 }
