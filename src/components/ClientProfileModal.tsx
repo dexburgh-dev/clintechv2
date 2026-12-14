@@ -208,9 +208,7 @@ export function ClientProfileModal({
           cellphone: payload.cellphone,
           alt_phone: payload.alt_phone,
           contact_email: payload.contact_email,
-          postal_address: payload.postal_address,
-          updated_at: new Date().toISOString(),
-        })
+          postal_address: payload.postal_address,        })
         .eq('id', resolved.id);
 
       if (error) {
