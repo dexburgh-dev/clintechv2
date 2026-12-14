@@ -59,7 +59,7 @@ BEGIN
       u.id,
       u.email,
       COALESCE(u.raw_user_meta_data ->> 'full_name', u.raw_user_meta_data ->> 'name', split_part(u.email, '@', 1)),
-      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')
+      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')::public.user_role
     FROM auth.users u
     WHERE NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = u.id);
   ELSIF has_email THEN
@@ -67,14 +67,14 @@ BEGIN
     SELECT
       u.id,
       u.email,
-      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')
+      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')::public.user_role
     FROM auth.users u
     WHERE NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = u.id);
   ELSE
     INSERT INTO public.profiles (id, role)
     SELECT
       u.id,
-      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')
+      COALESCE(NULLIF(u.raw_app_meta_data ->> 'role', ''), 'client')::public.user_role
     FROM auth.users u
     WHERE NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = u.id);
   END IF;
