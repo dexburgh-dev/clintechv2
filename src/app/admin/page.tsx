@@ -1,487 +1,1480 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+'use client';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Building2,
+  Check,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
 
-function getAdminClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !serviceKey) {
-    throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment.');
-  }
-
-  return createClient(url, serviceKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
+interface AdminProfile {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  role: string;
+  practice_name: string | null;
+  practice_number: string | null;
+  hpcsa_number: string | null;
+  cellphone: string | null;
+  contact_email: string | null;
+  default_facility: string | null;
+  postal_address: string | null;
+  bureau_license_id: string | null;
 }
 
-function generateLicenseKey(prefix = 'MB-CTB'): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const block = () =>
-    Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-  return `${prefix}-${block()}-${block()}`;
+interface AdminUserRow extends AdminProfile {
+  created_at?: string;
+  license_label?: string | null;
 }
 
-async function authenticateRequest(req: NextRequest) {
-  const supabaseAdmin = getAdminClient();
-  const authHeader = req.headers.get('authorization') || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-  if (!token) {
-    return { error: 'Missing authorization token.', status: 401 as const };
-  }
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await supabaseAdmin.auth.getUser(token);
-
-  if (userErr || !user) {
-    return { error: 'Invalid or expired session.', status: 401 as const };
-  }
-
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  const { count: adminCount } = await supabaseAdmin
-    .from('profiles')
-    .select('id', { count: 'exact', head: true })
-    .eq('role', 'admin');
-
-  return {
-    supabaseAdmin,
-    user,
-    profile,
-    isAdmin: profile?.role === 'admin',
-    canClaimFirstAdmin: (adminCount ?? 0) === 0,
-  };
+interface AdminLicenseRow {
+  id: string;
+  license_key: string;
+  office_key: string | null;
+  plan_tier: string;
+  status: string;
+  practice_name: string | null;
+  contact_email: string | null;
+  agent_city: string | null;
+  notes: string | null;
+  is_listed_directory: boolean;
+  max_practitioners: number | null;
+  monthly_case_limit: number | null;
+  expires_at: string | null;
+  active_users: number;
+  created_at?: string;
 }
 
-export async function GET(req: NextRequest) {
-  try {
-    const auth = await authenticateRequest(req);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
+interface EnvStatus {
+  supabaseUrl: boolean;
+  serviceRoleKey: boolean;
+  geminiOcr: boolean;
+  openAiOcr: boolean;
+  payfast: boolean;
+  resendEmail: boolean;
+}
 
-    const { supabaseAdmin, user, profile, isAdmin, canClaimFirstAdmin } = auth;
+const PLAN_TIERS = [
+  { value: 'SOLO_STARTER', label: 'SOLO_STARTER (1 Practitioner)', seats: 1 },
+  { value: 'PRO_TRIAL', label: 'PRO_TRIAL (14-Day Trial)', seats: 1 },
+  { value: 'PRO_PAID', label: 'PRO_PAID (Solo Pro)', seats: 1 },
+  { value: 'BUREAU_STARTER', label: 'BUREAU_STARTER (Up to 5 Seats)', seats: 5 },
+  { value: 'BUREAU_PAID', label: 'BUREAU_PAID (Up to 15 Seats)', seats: 15 },
+  { value: 'BUREAU_SCALE', label: 'BUREAU_SCALE (Up to 50 Seats)', seats: 50 },
+  { value: 'GROUP_PAID', label: 'GROUP_PAID (Hospital Group)', seats: 25 },
+  { value: 'FREE_COMP', label: 'FREE_COMP (Complimentary / Founder)', seats: 50 },
+];
 
-    if (!isAdmin) {
-      return NextResponse.json(
-        {
-          isAdmin: false,
-          canClaimFirstAdmin,
-          email: user.email,
-        },
-        { status: 200 }
-      );
-    }
+export default function AdminDashboardPage() {
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
 
-    const [profilesRes, licensesRes, officeKeysRes, starterRes] = await Promise.all([
-      supabaseAdmin
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('practice_licenses')
-        .select('*')
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('bureau_office_keys')
-        .select('*'),
-      supabaseAdmin
-        .from('practice_licenses')
-        .select('*')
-        .eq('license_key', 'MB-CTB-STARTER-FREE')
-        .maybeSingle(),
-    ]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-    if (profilesRes.error) throw profilesRes.error;
-    if (licensesRes.error) throw licensesRes.error;
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [canClaimFirstAdmin, setCanClaimFirstAdmin] = useState(false);
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null);
 
-    const officeKeyMap = new Map<string, string>();
-    for (const row of officeKeysRes.data || []) {
-      officeKeyMap.set(row.license_id, row.office_key);
-    }
+  const [activeTab, setActiveTab] = useState<'users' | 'licenses' | 'settings'>('users');
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [licenses, setLicenses] = useState<AdminLicenseRow[]>([]);
+  const [envStatus, setEnvStatus] = useState<EnvStatus | null>(null);
+  const [copiedTag, setCopiedTag] = useState<string | null>(null);
 
-    const seatCountMap = new Map<string, number>();
-    for (const p of profilesRes.data || []) {
-      if (p.bureau_license_id) {
-        seatCountMap.set(p.bureau_license_id, (seatCountMap.get(p.bureau_license_id) || 0) + 1);
+  const [userQuery, setUserQuery] = useState('');
+  const [licenseQuery, setLicenseQuery] = useState('');
+
+  const [showUserModal, setShowUserModal] = useState(false);
+  const [editingUser, setEditingUser] = useState<AdminUserRow | null>(null);
+  const [userEmail, setUserEmail] = useState('');
+  const [userPassword, setUserPassword] = useState('');
+  const [showUserPassword, setShowUserPassword] = useState(false);
+  const [userFullName, setUserFullName] = useState('');
+  const [userRole, setUserRole] = useState<'client' | 'office' | 'staff' | 'admin'>('client');
+  const [userPracticeName, setUserPracticeName] = useState('');
+  const [userPracticeNumber, setUserPracticeNumber] = useState('');
+  const [userHpcsaNumber, setUserHpcsaNumber] = useState('');
+  const [userCellphone, setUserCellphone] = useState('');
+  const [userBureauLicenseId, setUserBureauLicenseId] = useState('');
+
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
+  const [editingLicense, setEditingLicense] = useState<AdminLicenseRow | null>(null);
+  const [licPlanTier, setLicPlanTier] = useState('BUREAU_PAID');
+  const [licCustomKey, setLicCustomKey] = useState('');
+  const [licPracticeName, setLicPracticeName] = useState('');
+  const [licContactEmail, setLicContactEmail] = useState('');
+  const [licAgentCity, setLicAgentCity] = useState('');
+  const [licSeats, setLicSeats] = useState('15');
+  const [licMonthlyLimit, setLicMonthlyLimit] = useState('');
+  const [licExpiresAt, setLicExpiresAt] = useState('');
+  const [licListedDirectory, setLicListedDirectory] = useState(true);
+  const [licNotes, setLicNotes] = useState('');
+
+  const [adminFullName, setAdminFullName] = useState('');
+  const [adminPracticeName, setAdminPracticeName] = useState('');
+  const [adminPracticeNumber, setAdminPracticeNumber] = useState('');
+  const [adminHpcsaNumber, setAdminHpcsaNumber] = useState('');
+  const [adminCellphone, setAdminCellphone] = useState('');
+  const [adminContactEmail, setAdminContactEmail] = useState('');
+  const [adminDefaultFacility, setAdminDefaultFacility] = useState('');
+  const [adminPostalAddress, setAdminPostalAddress] = useState('');
+  const [starterMonthlyLimit, setStarterMonthlyLimit] = useState('25');
+
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    return session?.access_token || null;
+  }, [supabase]);
+
+  const loadAdminData = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        router.replace('/');
+        return;
       }
+
+      const res = await fetch('/api/admin', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        cache: 'no-store',
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to load admin console.');
+      }
+
+      if (!data.isAdmin) {
+        setIsAdmin(false);
+        setCanClaimFirstAdmin(Boolean(data.canClaimFirstAdmin));
+        setSessionEmail(data.email || null);
+        setLoading(false);
+        return;
+      }
+
+      setIsAdmin(true);
+      setCanClaimFirstAdmin(false);
+      setUsers(data.users || []);
+      setLicenses(data.licenses || []);
+      setEnvStatus(data.envStatus || null);
+
+      const p: AdminProfile | null = data.currentUser || null;
+      if (p) {
+        setSessionEmail(p.email || null);
+        setAdminFullName(p.full_name || '');
+        setAdminPracticeName(p.practice_name || '');
+        setAdminPracticeNumber(p.practice_number || '');
+        setAdminHpcsaNumber(p.hpcsa_number || '');
+        setAdminCellphone(p.cellphone || '');
+        setAdminContactEmail(p.contact_email || p.email || '');
+        setAdminDefaultFacility(p.default_facility || '');
+        setAdminPostalAddress(p.postal_address || '');
+      }
+
+      if (data.starterLicense?.monthly_case_limit) {
+        setStarterMonthlyLimit(String(data.starterLicense.monthly_case_limit));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load admin console.');
+    } finally {
+      setLoading(false);
     }
+  }, [getAccessToken, router]);
 
-    const licenses = (licensesRes.data || []).map((lic) => ({
-      ...lic,
-      office_key: officeKeyMap.get(lic.id) || null,
-      active_users: seatCountMap.get(lic.id) || 0,
-    }));
+  useEffect(() => {
+    void loadAdminData();
+  }, [loadAdminData]);
 
-    const licenseNameMap = new Map<string, string>();
-    for (const lic of licenses) {
-      licenseNameMap.set(lic.id, lic.practice_name || lic.license_key);
-    }
+  const callAdminAction = async (payload: Record<string, unknown>) => {
+    const token = await getAccessToken();
+    if (!token) throw new Error('Session expired. Please sign in again.');
 
-    const users = (profilesRes.data || []).map((u) => ({
-      ...u,
-      license_label: u.bureau_license_id ? licenseNameMap.get(u.bureau_license_id) || 'Linked' : null,
-    }));
-
-    const envStatus = {
-      supabaseUrl: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
-      serviceRoleKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
-      geminiOcr: Boolean(process.env.GEMINI_API_KEY),
-      openAiOcr: Boolean(process.env.OPENAI_API_KEY),
-      payfast: Boolean(process.env.PAYFAST_MERCHANT_ID && process.env.PAYFAST_MERCHANT_KEY),
-      resendEmail: Boolean(process.env.RESEND_API_KEY),
-    };
-
-    return NextResponse.json({
-      isAdmin: true,
-      canClaimFirstAdmin: false,
-      currentUser: profile,
-      users,
-      licenses,
-      starterLicense: starterRes.data || null,
-      envStatus,
+    const res = await fetch('/api/admin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
     });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected server error.';
-    return NextResponse.json({ error: message }, { status: 500 });
-  }
-}
 
-export async function POST(req: NextRequest) {
-  try {
-    const auth = await authenticateRequest(req);
-    if ('error' in auth) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Admin operation failed.');
     }
+    return data;
+  };
 
-    const { supabaseAdmin, user, isAdmin, canClaimFirstAdmin } = auth;
-    const body = await req.json();
-    const action = String(body?.action || '');
-
-    // One-time bootstrap so the very first owner never needs SQL to become admin
-    if (action === 'claim_first_admin') {
-      if (!canClaimFirstAdmin && !isAdmin) {
-        return NextResponse.json(
-          { error: 'An administrator already exists. Ask an existing admin to promote your account.' },
-          { status: 403 }
-        );
-      }
-
-      const { error: upErr } = await supabaseAdmin.from('profiles').upsert(
-        {
-          id: user.id,
-          email: user.email,
-          full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Admin',
-          role: 'admin',
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-
-      if (upErr) throw upErr;
-
-      await supabaseAdmin.auth.admin.updateUserById(user.id, {
-        app_metadata: { role: 'admin' },
-      });
-
-      return NextResponse.json({ success: true });
+  const handleClaimFirstAdmin = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await callAdminAction({ action: 'claim_first_admin' });
+      setSuccessMsg('Administrator privileges granted.');
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to claim admin role.');
+    } finally {
+      setBusy(false);
     }
+  };
 
-    if (!isAdmin) {
-      return NextResponse.json({ error: 'Administrator privileges required.' }, { status: 403 });
+  const copyText = async (tag: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedTag(tag);
+      setTimeout(() => setCopiedTag(null), 2000);
+    } catch {
+      // Ignore clipboard permission errors
     }
+  };
 
-    // 1. CREATE USER
-    if (action === 'create_user') {
-      const email = String(body.email || '').trim().toLowerCase();
-      const password = String(body.password || '').trim();
-      const fullName = String(body.full_name || '').trim();
-      const role = ['client', 'office', 'staff', 'admin'].includes(body.role) ? body.role : 'client';
-      const practiceName = String(body.practice_name || '').trim() || null;
-      const practiceNumber = String(body.practice_number || '').trim() || null;
-      const hpcsaNumber = String(body.hpcsa_number || '').trim() || null;
-      const cellphone = String(body.cellphone || '').trim() || null;
-      const bureauLicenseId = body.bureau_license_id ? String(body.bureau_license_id) : null;
+  const openCreateUser = () => {
+    setEditingUser(null);
+    setUserEmail('');
+    setUserPassword('');
+    setShowUserPassword(false);
+    setUserFullName('');
+    setUserRole('client');
+    setUserPracticeName('');
+    setUserPracticeNumber('');
+    setUserHpcsaNumber('');
+    setUserCellphone('');
+    setUserBureauLicenseId('');
+    setShowUserModal(true);
+  };
 
-      if (!email || !password || password.length < 6) {
-        return NextResponse.json(
-          { error: 'Valid email and a password of at least 6 characters are required.' },
-          { status: 400 }
-        );
-      }
+  const openEditUser = (u: AdminUserRow) => {
+    setEditingUser(u);
+    setUserEmail(u.email || '');
+    setUserPassword('');
+    setShowUserPassword(false);
+    setUserFullName(u.full_name || '');
+    const roleVal = ['client', 'office', 'staff', 'admin'].includes(u.role)
+      ? (u.role as 'client' | 'office' | 'staff' | 'admin')
+      : 'client';
+    setUserRole(roleVal);
+    setUserPracticeName(u.practice_name || '');
+    setUserPracticeNumber(u.practice_number || '');
+    setUserHpcsaNumber(u.hpcsa_number || '');
+    setUserCellphone(u.cellphone || '');
+    setUserBureauLicenseId(u.bureau_license_id || '');
+    setShowUserModal(true);
+  };
 
-      const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: {
-          full_name: fullName || email.split('@')[0],
-          practice_name: practiceName,
-          practice_number: practiceNumber,
-        },
-        app_metadata: { role },
-      });
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
 
-      if (createErr || !created.user) {
-        throw new Error(createErr?.message || 'Failed to create auth user.');
-      }
-
-      const { error: profErr } = await supabaseAdmin.from('profiles').upsert(
-        {
-          id: created.user.id,
-          email,
-          contact_email: email,
-          full_name: fullName || email.split('@')[0],
-          role,
-          practice_name: practiceName,
-          practice_number: practiceNumber,
-          hpcsa_number: hpcsaNumber,
-          cellphone,
-          bureau_license_id: bureauLicenseId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-
-      if (profErr) throw profErr;
-
-      return NextResponse.json({ success: true, userId: created.user.id });
-    }
-
-    // 2. UPDATE USER
-    if (action === 'update_user') {
-      const userId = String(body.user_id || '');
-      if (!userId) {
-        return NextResponse.json({ error: 'Missing user_id.' }, { status: 400 });
-      }
-
-      const updates: Record<string, unknown> = {
-        updated_at: new Date().toISOString(),
-      };
-
-      if (typeof body.full_name === 'string') updates.full_name = body.full_name.trim() || null;
-      if (typeof body.practice_name === 'string') updates.practice_name = body.practice_name.trim() || null;
-      if (typeof body.practice_number === 'string') updates.practice_number = body.practice_number.trim() || null;
-      if (typeof body.hpcsa_number === 'string') updates.hpcsa_number = body.hpcsa_number.trim() || null;
-      if (typeof body.cellphone === 'string') updates.cellphone = body.cellphone.trim() || null;
-      if ('bureau_license_id' in body) {
-        updates.bureau_license_id = body.bureau_license_id || null;
-      }
-      if (body.role && ['client', 'office', 'staff', 'admin'].includes(body.role)) {
-        updates.role = body.role;
-      }
-
-      const { error: updErr } = await supabaseAdmin
-        .from('profiles')
-        .update(updates)
-        .eq('id', userId);
-
-      if (updErr) throw updErr;
-
-      if (updates.role) {
-        await supabaseAdmin.auth.admin.updateUserById(userId, {
-          app_metadata: { role: updates.role },
+    try {
+      if (editingUser) {
+        await callAdminAction({
+          action: 'update_user',
+          user_id: editingUser.id,
+          full_name: userFullName,
+          role: userRole,
+          practice_name: userPracticeName,
+          practice_number: userPracticeNumber,
+          hpcsa_number: userHpcsaNumber,
+          cellphone: userCellphone,
+          bureau_license_id: userBureauLicenseId || null,
+          new_password: userPassword || undefined,
         });
-      }
-
-      if (typeof body.new_password === 'string' && body.new_password.trim().length >= 6) {
-        const { error: pwErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {
-          password: body.new_password.trim(),
+        setSuccessMsg(`Updated user ${userFullName || userEmail}.`);
+      } else {
+        await callAdminAction({
+          action: 'create_user',
+          email: userEmail,
+          password: userPassword,
+          full_name: userFullName,
+          role: userRole,
+          practice_name: userPracticeName,
+          practice_number: userPracticeNumber,
+          hpcsa_number: userHpcsaNumber,
+          cellphone: userCellphone,
+          bureau_license_id: userBureauLicenseId || null,
         });
-        if (pwErr) throw pwErr;
+        setSuccessMsg(`Created user ${userEmail}.`);
       }
 
-      return NextResponse.json({ success: true });
+      setShowUserModal(false);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save user.');
+    } finally {
+      setBusy(false);
     }
+  };
 
-    // 3. DELETE USER
-    if (action === 'delete_user') {
-      const userId = String(body.user_id || '');
-      if (!userId) {
-        return NextResponse.json({ error: 'Missing user_id.' }, { status: 400 });
-      }
-      if (userId === user.id) {
-        return NextResponse.json({ error: 'You cannot delete your own active admin account.' }, { status: 400 });
-      }
-
-      const { error: delErr } = await supabaseAdmin.auth.admin.deleteUser(userId);
-      if (delErr) throw delErr;
-
-      return NextResponse.json({ success: true });
+  const handleDeleteUser = async (u: AdminUserRow) => {
+    if (!window.confirm(`Delete user ${u.full_name || u.email}? This cannot be undone.`)) {
+      return;
     }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await callAdminAction({ action: 'delete_user', user_id: u.id });
+      setSuccessMsg(`Deleted user ${u.email || u.id}.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete user.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
-    // 4. CREATE LICENCE KEY (+ AUTO MB-OFC BUREAU KEY VIA TRIGGER)
-    if (action === 'create_license') {
-      const planTier = String(body.plan_tier || 'PRO_PAID').toUpperCase();
-      const customKey = String(body.license_key || '').trim().toUpperCase();
-      const licenseKey = customKey || generateLicenseKey('MB-CTB');
-      const practiceName = String(body.practice_name || '').trim() || 'New Practice';
-      const contactEmail = String(body.contact_email || '').trim().toLowerCase() || null;
-      const agentCity = String(body.agent_city || '').trim() || null;
-      const notes = String(body.notes || '').trim() || null;
-      const isListedDirectory = Boolean(body.is_listed_directory);
+  const openCreateLicense = () => {
+    setEditingLicense(null);
+    setLicPlanTier('BUREAU_PAID');
+    setLicCustomKey('');
+    setLicPracticeName('');
+    setLicContactEmail('');
+    setLicAgentCity('');
+    setLicSeats('15');
+    setLicMonthlyLimit('');
+    setLicExpiresAt('');
+    setLicListedDirectory(true);
+    setLicNotes('');
+    setShowLicenseModal(true);
+  };
 
-      const maxPractitioners =
-        body.max_practitioners === '' || body.max_practitioners === null || body.max_practitioners === undefined
-          ? 1
-          : Number(body.max_practitioners);
+  const openEditLicense = (lic: AdminLicenseRow) => {
+    setEditingLicense(lic);
+    setLicPlanTier(lic.plan_tier);
+    setLicCustomKey(lic.license_key);
+    setLicPracticeName(lic.practice_name || '');
+    setLicContactEmail(lic.contact_email || '');
+    setLicAgentCity(lic.agent_city || '');
+    setLicSeats(lic.max_practitioners !== null ? String(lic.max_practitioners) : '');
+    setLicMonthlyLimit(lic.monthly_case_limit !== null ? String(lic.monthly_case_limit) : '');
+    setLicExpiresAt(lic.expires_at ? lic.expires_at.slice(0, 10) : '');
+    setLicListedDirectory(Boolean(lic.is_listed_directory));
+    setLicNotes(lic.notes || '');
+    setShowLicenseModal(true);
+  };
 
-      const monthlyCaseLimit =
-        body.monthly_case_limit === '' || body.monthly_case_limit === null || body.monthly_case_limit === undefined
-          ? null
-          : Number(body.monthly_case_limit);
+  const handleSaveLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
 
-      let expiresAt: string | null = null;
-      if (body.expires_at) {
-        expiresAt = new Date(body.expires_at).toISOString();
-      } else if (planTier === 'PRO_TRIAL') {
-        expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+    try {
+      if (editingLicense) {
+        await callAdminAction({
+          action: 'update_license',
+          license_id: editingLicense.id,
+          plan_tier: licPlanTier,
+          practice_name: licPracticeName,
+          contact_email: licContactEmail,
+          agent_city: licAgentCity,
+          max_practitioners: licSeats,
+          monthly_case_limit: licMonthlyLimit,
+          expires_at: licExpiresAt || null,
+          is_listed_directory: licListedDirectory,
+          notes: licNotes,
+        });
+        setSuccessMsg(`Updated licence ${editingLicense.license_key}.`);
+      } else {
+        const res = await callAdminAction({
+          action: 'create_license',
+          plan_tier: licPlanTier,
+          license_key: licCustomKey,
+          practice_name: licPracticeName,
+          contact_email: licContactEmail,
+          agent_city: licAgentCity,
+          max_practitioners: licSeats,
+          monthly_case_limit: licMonthlyLimit,
+          expires_at: licExpiresAt || null,
+          is_listed_directory: licListedDirectory,
+          notes: licNotes,
+        });
+        const ofc = res?.license?.office_key ? ` (Bureau Key: ${res.license.office_key})` : '';
+        setSuccessMsg(`Issued ${res?.license?.license_key || 'new licence'}${ofc}.`);
       }
 
-      const { data: lic, error: licErr } = await supabaseAdmin
-        .from('practice_licenses')
-        .insert({
-          license_key: licenseKey,
-          plan_tier: planTier,
-          status: 'active',
-          practice_name: practiceName,
-          contact_email: contactEmail,
-          max_practitioners: Number.isFinite(maxPractitioners) ? maxPractitioners : 1,
-          monthly_case_limit: Number.isFinite(monthlyCaseLimit) ? monthlyCaseLimit : null,
-          expires_at: expiresAt,
-          is_listed_directory: isListedDirectory,
-          agent_city: agentCity,
-          notes,
-        })
-        .select('*')
-        .single();
+      setShowLicenseModal(false);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save licence.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      if (licErr) throw licErr;
-
-      const { data: ofcRow } = await supabaseAdmin
-        .from('bureau_office_keys')
-        .select('office_key')
-        .eq('license_id', lic.id)
-        .maybeSingle();
-
-      return NextResponse.json({
-        success: true,
-        license: {
-          ...lic,
-          office_key: ofcRow?.office_key || null,
-        },
+  const handleToggleLicenseStatus = async (lic: AdminLicenseRow) => {
+    const next = lic.status.toUpperCase() === 'ACTIVE' ? 'suspended' : 'active';
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await callAdminAction({
+        action: 'update_license',
+        license_id: lic.id,
+        status: next,
       });
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update status.');
+    } finally {
+      setBusy(false);
     }
+  };
 
-    // 5. UPDATE LICENCE KEY
-    if (action === 'update_license') {
-      const licenseId = String(body.license_id || '');
-      if (!licenseId) {
-        return NextResponse.json({ error: 'Missing license_id.' }, { status: 400 });
-      }
-
-      const updates: Record<string, unknown> = {
-        updated_at: new Date().toISOString(),
-      };
-
-      if (typeof body.status === 'string') updates.status = body.status.toLowerCase();
-      if (typeof body.plan_tier === 'string') updates.plan_tier = body.plan_tier.toUpperCase();
-      if (typeof body.practice_name === 'string') updates.practice_name = body.practice_name.trim();
-      if (typeof body.contact_email === 'string') updates.contact_email = body.contact_email.trim().toLowerCase() || null;
-      if (typeof body.agent_city === 'string') updates.agent_city = body.agent_city.trim() || null;
-      if (typeof body.notes === 'string') updates.notes = body.notes.trim() || null;
-      if (typeof body.is_listed_directory === 'boolean') updates.is_listed_directory = body.is_listed_directory;
-      if ('max_practitioners' in body) {
-        updates.max_practitioners = body.max_practitioners === '' || body.max_practitioners === null
-          ? null
-          : Number(body.max_practitioners);
-      }
-      if ('monthly_case_limit' in body) {
-        updates.monthly_case_limit = body.monthly_case_limit === '' || body.monthly_case_limit === null
-          ? null
-          : Number(body.monthly_case_limit);
-      }
-      if ('expires_at' in body) {
-        updates.expires_at = body.expires_at ? new Date(body.expires_at).toISOString() : null;
-      }
-
-      const { error: updErr } = await supabaseAdmin
-        .from('practice_licenses')
-        .update(updates)
-        .eq('id', licenseId);
-
-      if (updErr) throw updErr;
-
-      return NextResponse.json({ success: true });
+  const handleDeleteLicense = async (lic: AdminLicenseRow) => {
+    if (!window.confirm(`Delete licence ${lic.license_key} (${lic.practice_name || 'Practice'})?`)) {
+      return;
     }
-
-    // 6. DELETE LICENCE KEY
-    if (action === 'delete_license') {
-      const licenseId = String(body.license_id || '');
-      if (!licenseId) {
-        return NextResponse.json({ error: 'Missing license_id.' }, { status: 400 });
-      }
-
-      const { error: delErr } = await supabaseAdmin
-        .from('practice_licenses')
-        .delete()
-        .eq('id', licenseId);
-
-      if (delErr) throw delErr;
-
-      return NextResponse.json({ success: true });
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await callAdminAction({ action: 'delete_license', license_id: lic.id });
+      setSuccessMsg(`Deleted licence ${lic.license_key}.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete licence.');
+    } finally {
+      setBusy(false);
     }
+  };
 
-    // 7. UPDATE SYSTEM & ADMIN SETTINGS
-    if (action === 'update_settings') {
-      if (body.admin_profile) {
-        const p = body.admin_profile;
-        const { error: profErr } = await supabaseAdmin
-          .from('profiles')
-          .update({
-            full_name: String(p.full_name || '').trim() || null,
-            practice_name: String(p.practice_name || '').trim() || null,
-            practice_number: String(p.practice_number || '').trim() || null,
-            hpcsa_number: String(p.hpcsa_number || '').trim() || null,
-            cellphone: String(p.cellphone || '').trim() || null,
-            contact_email: String(p.contact_email || '').trim() || null,
-            default_facility: String(p.default_facility || '').trim() || null,
-            postal_address: String(p.postal_address || '').trim() || null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', user.id);
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
 
-        if (profErr) throw profErr;
-      }
-
-      if (body.starter_monthly_limit !== undefined) {
-        const limitNum = Number(body.starter_monthly_limit);
-        if (Number.isFinite(limitNum) && limitNum > 0) {
-          await supabaseAdmin
-            .from('practice_licenses')
-            .update({ monthly_case_limit: limitNum, updated_at: new Date().toISOString() })
-            .eq('license_key', 'MB-CTB-STARTER-FREE');
-        }
-      }
-
-      return NextResponse.json({ success: true });
+    try {
+      await callAdminAction({
+        action: 'update_settings',
+        admin_profile: {
+          full_name: adminFullName,
+          practice_name: adminPracticeName,
+          practice_number: adminPracticeNumber,
+          hpcsa_number: adminHpcsaNumber,
+          cellphone: adminCellphone,
+          contact_email: adminContactEmail,
+          default_facility: adminDefaultFacility,
+          postal_address: adminPostalAddress,
+        },
+        starter_monthly_limit: starterMonthlyLimit,
+      });
+      setSuccessMsg('System & admin profile settings saved.');
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save settings.');
+    } finally {
+      setBusy(false);
     }
+  };
 
-    return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected server error.';
-    return NextResponse.json({ error: message }, { status: 500 });
+  const filteredUsers = useMemo(() => {
+    if (!userQuery.trim()) return users;
+    const q = userQuery.toLowerCase();
+    return users.filter((u) =>
+      [
+        u.full_name,
+        u.email,
+        u.role,
+        u.practice_name,
+        u.practice_number,
+        u.hpcsa_number,
+        u.cellphone,
+        u.license_label,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [users, userQuery]);
+
+  const filteredLicenses = useMemo(() => {
+    if (!licenseQuery.trim()) return licenses;
+    const q = licenseQuery.toLowerCase();
+    return licenses.filter((l) =>
+      [
+        l.license_key,
+        l.office_key,
+        l.practice_name,
+        l.contact_email,
+        l.plan_tier,
+        l.agent_city,
+        l.notes,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [licenses, licenseQuery]);
+
+  const handleGoBack = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push('/queue');
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#08090D] flex items-center justify-center gap-2 text-xs font-mono text-slate-400">
+        <Loader2 className="w-5 h-5 animate-spin text-[#00D2C6]" />
+        <span>LOADING MEDIBURGH ADMIN CONSOLE...</span>
+      </div>
+    );
   }
+
+  if (!isAdmin) {
+    return (
+      <div className="min-h-screen bg-[#08090D] text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0E131D] p-6 space-y-5 shadow-2xl">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 hover:text-white"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-[#00D2C6]" />
+              <span>Back</span>
+            </button>
+            <span className="text-[10px] font-mono uppercase text-slate-500">
+              {sessionEmail || 'Authenticated User'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#00D2C6]/15 border border-[#00D2C6]/35 flex items-center justify-center">
+              <Lock className="w-5 h-5 text-[#00D2C6]" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-white">MediBurgh Admin Access</h1>
+              <p className="text-xs text-slate-400">
+                {canClaimFirstAdmin
+                  ? 'No administrator is configured on this database yet.'
+                  : 'Your account does not hold the admin role.'}
+              </p>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {canClaimFirstAdmin ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleClaimFirstAdmin()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold text-xs uppercase tracking-wider py-3 hover:bg-[#1ee8dc] disabled:opacity-50 transition"
+            >
+              {busy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-4 h-4" />
+              )}
+              <span>Claim Founding Admin Role</span>
+            </button>
+          ) : (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Link
+                href="/admin/licenses"
+                className="text-xs text-[#00D2C6] hover:underline"
+              >
+                Open Passcode Licence Manager →
+              </Link>
+              <button
+                type="button"
+                onClick={() => router.push('/')}
+                className="px-3.5 py-2 rounded-xl border border-white/10 text-xs text-slate-300 hover:text-white"
+              >
+                Switch Account
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#08090D] text-slate-100">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0E15]/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:border-[#00D2C6]/40 hover:text-white transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-[#00D2C6]" />
+              <span>Back</span>
+            </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base sm:text-lg font-bold text-white">
+                  ClinTechBills · MediBurgh Admin Console
+                </h1>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00D2C6]/15 text-[#00D2C6] border border-[#00D2C6]/30">
+                  DISCIPLINE 075
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                {users.length} users · {licenses.length} licences · {sessionEmail}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              href="/admin/licenses"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:border-[#00D2C6]/40 hover:text-white transition"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#00D2C6]" />
+              <span>Quick Key View</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => void loadAdminData()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:text-white transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin text-[#00D2C6]' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {errorMsg && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3.5 text-xs text-rose-200 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {successMsg && (
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        {/* Navigation Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('users')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                activeTab === 'users'
+                  ? 'bg-[#00D2C6] text-[#051014]'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Users & Roles ({users.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('licenses')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                activeTab === 'licenses'
+                  ? 'bg-[#00D2C6] text-[#051014]'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Licences & Bureau Keys ({licenses.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                activeTab === 'settings'
+                  ? 'bg-[#00D2C6] text-[#051014]'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border border-white/10'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Settings & Health</span>
+            </button>
+          </div>
+
+          {activeTab === 'users' && (
+            <button
+              type="button"
+              onClick={openCreateUser}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold text-xs hover:bg-[#1ee8dc] transition"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Add User</span>
+            </button>
+          )}
+
+          {activeTab === 'licenses' && (
+            <button
+              type="button"
+              onClick={openCreateLicense}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold text-xs hover:bg-[#1ee8dc] transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Issue New Licence</span>
+            </button>
+          )}
+        </div>
+
+        {/* TAB 1: USERS */}
+        {activeTab === 'users' && (
+          <div className="space-y-4">
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userQuery}
+                onChange={(e) => setUserQuery(e.target.value)}
+                placeholder="Search name, email, role, HPCSA, BHF, or bureau..."
+                className="w-full rounded-xl bg-[#0D1119] border border-white/10 pl-10 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00D2C6]"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredUsers.map((u) => (
+                <div
+                  key={u.id}
+                  className="rounded-2xl border border-white/10 bg-[#0E131D] p-4 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-white">
+                        {u.full_name || 'Unnamed User'}
+                      </span>
+                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[#00D2C6]/15 text-[#00D2C6] border border-[#00D2C6]/30">
+                        {u.role}
+                      </span>
+                      {u.license_label && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          {u.license_label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                      <span>{u.email}</span>
+                      {u.practice_name && <span>Practice: {u.practice_name}</span>}
+                      {u.practice_number && <span className="font-mono">BHF: {u.practice_number}</span>}
+                      {u.hpcsa_number && <span className="font-mono">HPCSA: {u.hpcsa_number}</span>}
+                      {u.cellphone && <span>Tel: {u.cellphone}</span>}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditUser(u)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] border border-white/10 text-xs text-slate-200 hover:border-[#00D2C6]/40"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-[#00D2C6]" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteUser(u)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: LICENCES */}
+        {activeTab === 'licenses' && (
+          <div className="space-y-4">
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={licenseQuery}
+                onChange={(e) => setLicenseQuery(e.target.value)}
+                placeholder="Search practice name, MB-CTB key, MB-OFC key, or city..."
+                className="w-full rounded-xl bg-[#0D1119] border border-white/10 pl-10 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00D2C6]"
+              />
+            </div>
+
+            <div className="space-y-3">
+              {filteredLicenses.map((lic) => {
+                const active = lic.status.toUpperCase() === 'ACTIVE';
+                return (
+                  <div
+                    key={lic.id}
+                    className="rounded-2xl border border-white/10 bg-[#0E131D] p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-white">
+                            {lic.practice_name || 'Unnamed Practice'}
+                          </span>
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            {lic.plan_tier}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                              active
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            }`}
+                          >
+                            {lic.status}
+                          </span>
+                          {lic.is_listed_directory && (
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00D2C6]/15 text-[#00D2C6] border border-[#00D2C6]/30">
+                              DIRECTORY LISTED
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                          {lic.contact_email && <span>{lic.contact_email}</span>}
+                          {lic.agent_city && <span>City: {lic.agent_city}</span>}
+                          <span>
+                            Seats: {lic.active_users}/{lic.max_practitioners ?? '∞'}
+                          </span>
+                          {lic.expires_at && (
+                            <span>Expires: {lic.expires_at.slice(0, 10)}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditLicense(lic)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/[0.05] border border-white/10 text-xs text-slate-200 hover:border-[#00D2C6]/40"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#00D2C6]" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleLicenseStatus(lic)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/[0.05] border border-white/10 text-xs text-slate-200 hover:text-white"
+                        >
+                          {active ? (
+                            <>
+                              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Suspend</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Activate</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteLicense(lic)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 hover:bg-rose-500/20"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div className="flex items-center justify-between rounded-xl bg-[#07090E] border border-white/10 px-3.5 py-2.5">
+                        <div>
+                          <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                            Practitioner Key (/capture)
+                          </span>
+                          <span className="font-mono text-xs font-bold text-white">
+                            {lic.license_key}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(`ctb-${lic.id}`, lic.license_key)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] text-xs text-slate-300 hover:text-white"
+                        >
+                          {copiedTag === `ctb-${lic.id}` ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedTag === `ctb-${lic.id}` ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-xl bg-[#071114] border border-[#00D2C6]/30 px-3.5 py-2.5">
+                        <div>
+                          <span className="text-[10px] font-mono uppercase text-[#00D2C6] flex items-center gap-1">
+                            <Building2 className="w-3 h-3" /> Bureau Office Key (/queue)
+                          </span>
+                          <span className="font-mono text-xs font-bold text-white">
+                            {lic.office_key || 'No office key linked'}
+                          </span>
+                        </div>
+                        {lic.office_key && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`ofc-${lic.id}`, lic.office_key!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00D2C6]/15 text-xs font-semibold text-[#00D2C6] hover:bg-[#00D2C6]/25"
+                          >
+                            {copiedTag === `ofc-${lic.id}` ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedTag === `ofc-${lic.id}` ? 'Copied' : 'Copy MB-OFC'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: SETTINGS & HEALTH */}
+        {activeTab === 'settings' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleSaveSettings}
+              className="lg:col-span-8 rounded-2xl border border-white/10 bg-[#0E131D] p-5 sm:p-6 space-y-4 text-xs"
+            >
+              <h2 className="text-sm font-bold text-white">
+                Admin Profile & Starter Tier Limits
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    value={adminFullName}
+                    onChange={(e) => setAdminFullName(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Practice / Bureau Name</label>
+                  <input
+                    type="text"
+                    value={adminPracticeName}
+                    onChange={(e) => setAdminPracticeName(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">BHF Practice No (075)</label>
+                  <input
+                    type="text"
+                    value={adminPracticeNumber}
+                    onChange={(e) => setAdminPracticeNumber(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">HPCSA Number</label>
+                  <input
+                    type="text"
+                    value={adminHpcsaNumber}
+                    onChange={(e) => setAdminHpcsaNumber(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Cellphone</label>
+                  <input
+                    type="text"
+                    value={adminCellphone}
+                    onChange={(e) => setAdminCellphone(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Contact Email</label>
+                  <input
+                    type="email"
+                    value={adminContactEmail}
+                    onChange={(e) => setAdminContactEmail(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Default Hospital / Facility</label>
+                  <input
+                    type="text"
+                    value={adminDefaultFacility}
+                    onChange={(e) => setAdminDefaultFacility(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    Free Starter Monthly Case Limit
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={starterMonthlyLimit}
+                    onChange={(e) => setStarterMonthlyLimit(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Postal / Billing Address</label>
+                <input
+                  type="text"
+                  value={adminPostalAddress}
+                  onChange={(e) => setAdminPostalAddress(e.target.value)}
+                  className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                />
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold hover:bg-[#1ee8dc] disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save Settings</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Environment Health Card */}
+            <div className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#0E131D] p-5 space-y-3 text-xs h-fit">
+              <h2 className="text-sm font-bold text-white">Environment Integrations</h2>
+              <p className="text-slate-400">
+                Server environment variables active on this deployment:
+              </p>
+              {envStatus && (
+                <div className="space-y-2 pt-1">
+                  {[
+                    { label: 'Supabase URL', ok: envStatus.supabaseUrl },
+                    { label: 'Service Role Key', ok: envStatus.serviceRoleKey },
+                    { label: 'Gemini Sticker OCR', ok: envStatus.geminiOcr },
+                    { label: 'OpenAI Fallback OCR', ok: envStatus.openAiOcr },
+                    { label: 'PayFast Checkout', ok: envStatus.payfast },
+                    { label: 'Resend Email Recovery', ok: envStatus.resendEmail },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="flex items-center justify-between rounded-xl bg-[#07090E] border border-white/10 px-3 py-2"
+                    >
+                      <span className="text-slate-300">{item.label}</span>
+                      <span
+                        className={`font-mono text-[10px] px-2 py-0.5 rounded ${
+                          item.ok
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                        }`}
+                      >
+                        {item.ok ? 'CONFIGURED' : 'NOT SET'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* USER MODAL */}
+      {showUserModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0E131D] p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUserModal(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-slate-300 hover:text-white"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 text-[#00D2C6]" />
+                  <span>Back</span>
+                </button>
+                <h3 className="text-sm font-bold text-white">
+                  {editingUser ? 'Edit User Account' : 'Create New User'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUserModal(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveUser} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Email Address *</label>
+                  <input
+                    type="email"
+                    required
+                    disabled={Boolean(editingUser)}
+                    value={userEmail}
+                    onChange={(e) => setUserEmail(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white disabled:opacity-60 focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    {editingUser ? 'Reset Password (optional)' : 'Initial Password *'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showUserPassword ? 'text' : 'password'}
+                      required={!editingUser}
+                      minLength={6}
+                      value={userPassword}
+                      onChange={(e) => setUserPassword(e.target.value)}
+                      placeholder={editingUser ? 'Leave blank to keep' : 'Min 6 chars'}
+                      className="w-full rounded-xl bg-[#07090E] border border-white/15 pl-3 pr-9 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUserPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    >
+                      {showUserPassword ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    value={userFullName}
+                    onChange={(e) => setUserFullName(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">System Role</label>
+                  <select
+                    value={userRole}
+                    onChange={(e) =>
+                      setUserRole(e.target.value as 'client' | 'office' | 'staff' | 'admin')
+                    }
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  >
+                    <option value="client">client (Practitioner / Capture)</option>
+                    <option value="office">office (Billing Bureau Desk)</option>
+                    <option value="staff">staff (Bureau Clerk)</option>
+                    <option value="admin">admin (Full Admin)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Practice / Bureau Name</label>
+                  <input
+                    type="text"
+                    value={userPracticeName}
+                    onChange={(e) => setUserPracticeName(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Linked Bureau / Licence</label>
+                  <select
+                    value={userBureauLicenseId}
+                    onChange={(e) => setUserBureauLicenseId(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  >
+                    <option value="">-- Unlinked --</option>
+                    {licenses.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.practice_name || l.license_key} ({l.license_key})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-slate-400 mb-1">BHF No (075)</label>
+                  <input
+                    type="text"
+                    value={userPracticeNumber}
+                    onChange={(e) => setUserPracticeNumber(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">HPCSA No</label>
+                  <input
+                    type="text"
+                    value={userHpcsaNumber}
+                    onChange={(e) => setUserHpcsaNumber(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Cellphone</label>
+                  <input
+                    type="text"
+                    value={userCellphone}
+                    onChange={(e) => setUserCellphone(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUserModal(false)}
+                  className="px-4 py-2 rounded-xl border border-white/10 text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold hover:bg-[#1ee8dc] disabled:opacity-50"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{editingUser ? 'Save Changes' : 'Create User'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* LICENCE MODAL */}
+      {showLicenseModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0E131D] p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLicenseModal(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-slate-300 hover:text-white"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 text-[#00D2C6]" />
+                  <span>Back</span>
+                </button>
+                <Sparkles className="w-4 h-4 text-[#00D2C6]" />
+                <h3 className="text-sm font-bold text-white">
+                  {editingLicense
+                    ? `Edit Licence (${editingLicense.license_key})`
+                    : 'Issue Practice / Bureau Licence'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLicenseModal(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveLicense} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Plan Tier</label>
+                  <select
+                    value={licPlanTier}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLicPlanTier(val);
+                      const found = PLAN_TIERS.find((p) => p.value === val);
+                      if (found && !editingLicense) setLicSeats(String(found.seats));
+                    }}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  >
+                    {PLAN_TIERS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {!editingLicense && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">
+                      Custom Key (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={licCustomKey}
+                      onChange={(e) => setLicCustomKey(e.target.value.toUpperCase())}
+                      placeholder="Auto-generates MB-CTB-..."
+                      className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono uppercase text-white focus:outline-none focus:border-[#00D2C6]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Practice / Bureau Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={licPracticeName}
+                    onChange={(e) => setLicPracticeName(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Contact Email</label>
+                  <input
+                    type="email"
+                    value={licContactEmail}
+                    onChange={(e) => setLicContactEmail(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-slate-400 mb-1">City</label>
+                  <input
+                    type="text"
+                    value={licAgentCity}
+                    onChange={(e) => setLicAgentCity(e.target.value)}
+                    placeholder="e.g. Johannesburg"
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Max Seats</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={licSeats}
+                    onChange={(e) => setLicSeats(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Expiry Date</label>
+                  <input
+                    type="date"
+                    value={licExpiresAt}
+                    onChange={(e) => setLicExpiresAt(e.target.value)}
+                    className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 font-mono text-white focus:outline-none focus:border-[#00D2C6]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-slate-300 pt-1">
+                <input
+                  type="checkbox"
+                  checked={licListedDirectory}
+                  onChange={(e) => setLicListedDirectory(e.target.checked)}
+                  className="rounded border-white/20 bg-[#07090E] text-[#00D2C6]"
+                />
+                <span>List in Verified Billing Companies directory for practitioners</span>
+              </label>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={licNotes}
+                  onChange={(e) => setLicNotes(e.target.value)}
+                  className="w-full rounded-xl bg-[#07090E] border border-white/15 px-3 py-2 text-white focus:outline-none focus:border-[#00D2C6]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLicenseModal(false)}
+                  className="px-4 py-2 rounded-xl border border-white/10 text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D2C6] text-[#051014] font-bold hover:bg-[#1ee8dc] disabled:opacity-50"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{editingLicense ? 'Save Licence' : 'Issue Keys'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
