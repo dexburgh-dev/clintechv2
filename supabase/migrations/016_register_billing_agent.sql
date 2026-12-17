@@ -1,3 +1,9 @@
+-- 016_register_billing_agent.sql
+-- Lets providers register a private billing agent / bureau directly under their
+-- Practice Details, atomically creating the BUREAU_STARTER licence, generating its
+-- MB-OFC-... desk key, linking profiles.bureau_license_id under POPIA consent,
+-- and routing unbilled open cases while preserving the provider's case quota.
+
 ALTER TABLE public.practice_licenses
   ADD COLUMN IF NOT EXISTS registered_by_user_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS agent_contact_name text,
@@ -6,6 +12,8 @@ ALTER TABLE public.practice_licenses
   ADD COLUMN IF NOT EXISTS is_verified boolean NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS notes text;
 
+-- Atomic RPC: Practice Details (Step 1) -> Create Private Bureau -> Generate MB-OFC Key
+-- -> Link Provider Profile -> Route Open Cases (Step 2)
 CREATE OR REPLACE FUNCTION public.register_and_link_billing_agent(
   p_bureau_name text,
   p_contact_email text,
@@ -60,6 +68,7 @@ BEGIN
     RAISE EXCEPTION 'Enter a valid billing email address for the agent or bureau.';
   END IF;
 
+  -- Step 1: Verify provider profile & Practice Details exist first
   SELECT *
   INTO v_profile
   FROM public.profiles
@@ -69,6 +78,7 @@ BEGIN
     RAISE EXCEPTION 'Complete and save Step 1 (Full Name and Practice Name under Practice Details) before registering a billing agent.';
   END IF;
 
+  -- Prevent duplicate active self-registered bureau email by the same provider
   IF EXISTS (
     SELECT 1
     FROM public.practice_licenses
@@ -79,6 +89,7 @@ BEGIN
     RAISE EXCEPTION 'You already registered a billing bureau with email %. Use the bureau code tab to re-link or edit it via MediBurgh Support.', v_clean_email;
   END IF;
 
+  -- Cap unverified self-registrations per provider to prevent spam
   SELECT count(*)
   INTO v_unverified_count
   FROM public.practice_licenses
@@ -89,6 +100,7 @@ BEGIN
     RAISE EXCEPTION 'You have reached the limit of 3 self-registered billing bureaus pending verification. Contact MediBurgh Support to add another.';
   END IF;
 
+  -- Look up Starter Free monthly cap fallback
   SELECT coalesce(monthly_case_limit, 15)
   INTO v_starter_limit
   FROM public.practice_licenses
@@ -99,6 +111,7 @@ BEGIN
     v_starter_limit := 15;
   END IF;
 
+  -- Preserve provider's current case quota (prevents free-tier paywall bypass AND protects paid/comp users)
   IF v_profile.bureau_license_id IS NOT NULL THEN
     SELECT *
     INTO v_prev_lic
@@ -111,7 +124,7 @@ BEGIN
       AND v_prev_lic.license_key <> 'MB-CTB-STARTER-FREE'
       AND upper(coalesce(v_prev_lic.plan_tier, '')) NOT IN ('FREE_STARTER', 'SOLO_STARTER')
     THEN
-      v_inherited_limit := v_prev_lic.monthly_case_limit;
+      v_inherited_limit := v_prev_lic.monthly_case_limit; -- NULL stays unlimited if already entitled
       v_inherited_expiry := v_prev_lic.expires_at;
       v_inherited_source := upper(coalesce(v_prev_lic.plan_tier, 'LINKED'));
     ELSE
@@ -125,6 +138,7 @@ BEGIN
     v_inherited_source := 'STARTER_DEFAULT';
   END IF;
 
+  -- Step 2: Create private unverified BUREAU_STARTER workspace (1 practitioner seat until verified)
   v_license_key := 'MB-CTB-AGT-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
 
   INSERT INTO public.practice_licenses (
@@ -171,6 +185,7 @@ BEGIN
   )
   RETURNING * INTO v_new_lic;
 
+  -- Step 3: Read auto-generated MB-OFC-... desk key from trigger trg_licenses_office_key
   SELECT office_key
   INTO v_office_key
   FROM public.bureau_office_keys
@@ -194,6 +209,7 @@ BEGIN
     END IF;
   END IF;
 
+  -- Step 4: Link provider's profile to the newly created bureau (role stays untouched)
   PERFORM set_config('app.allow_profile_link', 'true', true);
   PERFORM set_config('app.bypass_role_guard', 'on', true);
 
@@ -205,6 +221,7 @@ BEGIN
     updated_at = v_now
   WHERE id = v_user_id;
 
+  -- Step 5: Route existing unbilled open cases to the new bureau
   IF coalesce(p_sync_open_cases, true) THEN
     UPDATE public.cases
     SET bureau_license_id = v_new_lic.id
@@ -237,6 +254,7 @@ $$;
 REVOKE ALL ON FUNCTION public.register_and_link_billing_agent(text, text, text, text, text, text, boolean, boolean) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.register_and_link_billing_agent(text, text, text, text, text, text, boolean, boolean) TO authenticated;
 
+-- Lets ONLY the provider who self-registered their currently linked bureau retrieve its MB-OFC invite key
 CREATE OR REPLACE FUNCTION public.get_my_registered_bureau_office_key()
 RETURNS jsonb
 LANGUAGE plpgsql
