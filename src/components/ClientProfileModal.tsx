@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/client';
 import BillingAgentNominationCard, {
@@ -13,6 +13,7 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
+  ArrowDown,
 } from 'lucide-react';
 
 export interface PractitionerProfileRecord {
@@ -96,9 +97,14 @@ export function ClientProfileModal({
     [externalSupabase]
   );
 
+  const practiceFormRef = useRef<HTMLFormElement | null>(null);
+  const fullNameInputRef = useRef<HTMLInputElement | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<PractitionerProfileRecord>(EMPTY_FORM);
+  const [savedSnapshot, setSavedSnapshot] =
+    useState<PractitionerProfileRecord>(EMPTY_FORM);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -129,7 +135,7 @@ export function ClientProfileModal({
         .maybeSingle();
 
       if (data) {
-        setForm({
+        const loaded: PractitionerProfileRecord = {
           title: data.title || 'Mr',
           full_name: data.full_name || '',
           practice_name: data.practice_name || '',
@@ -141,12 +147,16 @@ export function ClientProfileModal({
           contact_email: data.contact_email || resolved.email || '',
           postal_address: data.postal_address || '',
           bureau_license_id: data.bureau_license_id ?? null,
-        });
+        };
+        setForm(loaded);
+        setSavedSnapshot(loaded);
       } else {
-        setForm((prev) => ({
-          ...prev,
+        const fallback = {
+          ...EMPTY_FORM,
           contact_email: resolved.email || '',
-        }));
+        };
+        setForm(fallback);
+        setSavedSnapshot(fallback);
       }
     } finally {
       setLoading(false);
@@ -156,7 +166,7 @@ export function ClientProfileModal({
   useEffect(() => {
     if (modalOpen) {
       setStatusMessage(null);
-      loadProfile();
+      void loadProfile();
     }
   }, [modalOpen, loadProfile]);
 
@@ -208,7 +218,8 @@ export function ClientProfileModal({
           cellphone: payload.cellphone,
           alt_phone: payload.alt_phone,
           contact_email: payload.contact_email,
-          postal_address: payload.postal_address,        })
+          postal_address: payload.postal_address,
+        })
         .eq('id', resolved.id);
 
       if (error) {
@@ -220,9 +231,10 @@ export function ClientProfileModal({
       }
 
       setForm(payload);
+      setSavedSnapshot(payload);
       setStatusMessage({
         type: 'success',
-        text: 'Practitioner profile and practice details saved.',
+        text: 'Practice details saved. You can now link or register your billing agent below.',
       });
       onSaved?.(payload);
       onProfileUpdated?.(payload);
@@ -239,9 +251,27 @@ export function ClientProfileModal({
       bureau_license_id: agent?.id ?? null,
     };
     setForm(updated);
+    setSavedSnapshot((prev) => ({
+      ...prev,
+      bureau_license_id: agent?.id ?? null,
+    }));
     onSaved?.(updated);
     onProfileUpdated?.(updated);
   };
+
+  const focusPracticeDetails = () => {
+    practiceFormRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+    setTimeout(() => fullNameInputRef.current?.focus(), 250);
+  };
+
+  const hasSavedPracticeMinimum =
+    Boolean(savedSnapshot.full_name.trim()) &&
+    Boolean(savedSnapshot.practice_name.trim());
+
+  const missingFields = getMissingProfileFields(form);
 
   if (!modalOpen) return null;
 
@@ -256,11 +286,10 @@ export function ClientProfileModal({
             </div>
             <div>
               <h2 className="text-base font-bold tracking-wide text-white">
-                Practitioner Profile &amp; Billing Agent Link
+                Practice Details &amp; Billing Agent Link
               </h2>
               <p className="text-xs text-slate-400">
-                Discipline 075 Clinical Technologist details &amp; database
-                access permissions
+                1. Save Discipline 075 practice details → 2. Link or register a billing agent / bureau
               </p>
             </div>
           </div>
@@ -277,21 +306,35 @@ export function ClientProfileModal({
           )}
         </div>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 space-y-6 overflow-y-auto p-6">
-          {/* 1. Nominated Billing Agent / Company Section */}
-          <BillingAgentNominationCard
-            onLinkedChange={handleBillingAgentChange}
-          />
-
-          {/* 2. Practitioner & Practice Details Form */}
+        {/* Scrollable Body — Strict Order: Practice Details -> Billing Agent / Bureau */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-6">
+          {/* STEP 1: Practitioner & BHF Practice Details */}
           <form
+            ref={practiceFormRef}
             onSubmit={handleSave}
             className="space-y-4 rounded-xl border border-slate-800 bg-[#080F24]/60 p-5"
           >
-            <h3 className="border-b border-slate-800 pb-2.5 text-xs font-semibold tracking-wider text-slate-300 uppercase">
-              Practitioner &amp; BHF Practice Details
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="rounded border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#00E5FF]">
+                  STEP 1
+                </span>
+                <h3 className="text-xs font-semibold tracking-wider text-slate-200 uppercase">
+                  Practitioner &amp; BHF Practice Details
+                </h3>
+              </div>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                  missingFields.length === 0
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                {missingFields.length === 0
+                  ? 'Practice Ready'
+                  : `${missingFields.length} field${missingFields.length === 1 ? '' : 's'} remaining`}
+              </span>
+            </div>
 
             {statusMessage && (
               <div
@@ -338,9 +381,10 @@ export function ClientProfileModal({
 
                   <div className="sm:col-span-3">
                     <label className="mb-1 block text-xs font-medium text-slate-400">
-                      Full Name &amp; Surname
+                      Full Name &amp; Surname *
                     </label>
                     <input
+                      ref={fullNameInputRef}
                       type="text"
                       required
                       value={form.full_name}
@@ -356,10 +400,11 @@ export function ClientProfileModal({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-400">
-                      Practice / Trading Name
+                      Practice / Trading Name *
                     </label>
                     <input
                       type="text"
+                      required
                       value={form.practice_name}
                       onChange={(e) =>
                         handleChange('practice_name', e.target.value)
@@ -479,16 +524,7 @@ export function ClientProfileModal({
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  {onClose && (
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
-                    >
-                      Close
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
                   <button
                     type="submit"
                     disabled={saving}
@@ -505,6 +541,42 @@ export function ClientProfileModal({
               </>
             )}
           </form>
+
+          {/* Visual link connector */}
+          <div className="flex items-center justify-center gap-2 text-[10px] font-mono tracking-wider text-slate-500 uppercase">
+            <span className="h-px flex-1 bg-slate-800" />
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-[#080F24] px-3 py-1">
+              <ArrowDown className="h-3 w-3 text-[#00E5FF]" />
+              Links under saved practice details
+            </span>
+            <span className="h-px flex-1 bg-slate-800" />
+          </div>
+
+          {/* STEP 2: Nominate Existing OR Register New Billing Agent / Bureau */}
+          <BillingAgentNominationCard
+            onLinkedChange={handleBillingAgentChange}
+            providerContext={{
+              full_name: savedSnapshot.full_name,
+              practice_name: savedSnapshot.practice_name,
+              practice_number: savedSnapshot.practice_number,
+              cellphone: savedSnapshot.cellphone,
+              contact_email: savedSnapshot.contact_email,
+            }}
+            practiceDetailsSaved={hasSavedPracticeMinimum}
+            onFocusPracticeDetails={focusPracticeDetails}
+          />
+
+          {onClose && (
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Done &amp; Close
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

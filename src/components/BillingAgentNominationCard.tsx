@@ -13,6 +13,12 @@ import {
   AlertTriangle,
   Loader2,
   RefreshCw,
+  PlusCircle,
+  Copy,
+  Check,
+  MessageSquare,
+  Mail,
+  Lock,
 } from 'lucide-react';
 
 export interface RegisteredBillingAgent {
@@ -31,14 +37,102 @@ export interface NominatedBillingAgentSummary {
   plan_tier: string;
   agent_city?: string | null;
   nominated_at?: string | null;
+  is_verified?: boolean;
+  is_self_registered?: boolean;
+  office_key?: string | null;
+}
+
+export interface ProviderContextSummary {
+  full_name: string;
+  practice_name: string;
+  practice_number: string;
+  cellphone?: string;
+  contact_email?: string;
 }
 
 interface BillingAgentNominationCardProps {
   onLinkedChange?: (agent: NominatedBillingAgentSummary | null) => void;
+  providerContext?: ProviderContextSummary | null;
+  practiceDetailsSaved?: boolean;
+  onFocusPracticeDetails?: () => void;
+}
+
+interface SelfRegisteredInvite {
+  id: string;
+  practice_name: string;
+  contact_email: string | null;
+  agent_contact_name?: string | null;
+  agent_phone?: string | null;
+  agent_city?: string | null;
+  is_verified?: boolean;
+  office_key: string;
+}
+
+function buildAgentWhatsAppInvite(
+  invite: SelfRegisteredInvite,
+  provider?: ProviderContextSummary | null
+): string {
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://clintechbills.co.za';
+  const providerLine = provider?.practice_name
+    ? `${provider.practice_name}${provider.practice_number ? ` (BHF: ${provider.practice_number})` : ''}`
+    : provider?.full_name || 'my practice';
+
+  return [
+    `*ClinTechBills — Billing Desk Invitation*`,
+    `Hi ${invite.agent_contact_name || invite.practice_name},`,
+    '',
+    `I have registered *${invite.practice_name}* as the nominated billing agent/bureau for *${providerLine}* under POPIA Operator consent.`,
+    '',
+    `*Your Private Billing Desk Key (/queue):*`,
+    `${invite.office_key}`,
+    '',
+    `1. Open: ${origin}/queue`,
+    `2. Sign in or create an account with *${invite.contact_email || 'your billing email'}*`,
+    `3. Enter the *MB-OFC-...* key above to unlock my case queue.`,
+    '',
+    `_(Keep this key strictly within your billing team.)_`,
+  ].join('\n');
+}
+
+function buildAgentEmailInvite(
+  invite: SelfRegisteredInvite,
+  provider?: ProviderContextSummary | null
+): string {
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://clintechbills.co.za';
+  const providerLine = provider?.practice_name
+    ? `${provider.practice_name}${provider.practice_number ? ` (BHF: ${provider.practice_number})` : ''}`
+    : provider?.full_name || 'my practice';
+
+  return [
+    `Subject: Billing Desk Access Key — ${providerLine} on ClinTechBills`,
+    '',
+    `Hi ${invite.agent_contact_name || invite.practice_name},`,
+    '',
+    `I have registered ${invite.practice_name} as my nominated billing agent/bureau on ClinTechBills for ${providerLine}.`,
+    '',
+    `Billing Desk Queue Link: ${origin}/queue`,
+    `Billing Desk Office Key: ${invite.office_key}`,
+    '',
+    `Sign in using ${invite.contact_email || 'your billing email'} and enter the MB-OFC key above to access submitted cases, patient stickers, and billing queries.`,
+    '',
+    `Please keep this office key confidential to authorised billing staff.`,
+    '',
+    `Regards,`,
+    provider?.full_name || provider?.practice_name || 'Practice Admin',
+  ].join('\n');
 }
 
 export default function BillingAgentNominationCard({
   onLinkedChange,
+  providerContext,
+  practiceDetailsSaved = true,
+  onFocusPracticeDetails,
 }: BillingAgentNominationCardProps) {
   const supabase = useMemo(() => createClient(), []);
 
@@ -48,14 +142,29 @@ export default function BillingAgentNominationCard({
 
   const [currentAgent, setCurrentAgent] =
     useState<NominatedBillingAgentSummary | null>(null);
+  const [ownBureauInvite, setOwnBureauInvite] =
+    useState<SelfRegisteredInvite | null>(null);
+  const [justRegisteredInvite, setJustRegisteredInvite] =
+    useState<SelfRegisteredInvite | null>(null);
+  const [copiedTag, setCopiedTag] = useState<string | null>(null);
+
   const [directoryAgents, setDirectoryAgents] = useState<
     RegisteredBillingAgent[]
   >([]);
 
-  const [mode, setMode] = useState<'directory' | 'code'>('directory');
+  const [mode, setMode] = useState<'directory' | 'code' | 'register'>('directory');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [agentCode, setAgentCode] = useState('');
+
+  // Register new bureau fields
+  const [regBureauName, setRegBureauName] = useState('');
+  const [regContactName, setRegContactName] = useState('');
+  const [regContactEmail, setRegContactEmail] = useState('');
+  const [regContactPhone, setRegContactPhone] = useState('');
+  const [regCity, setRegCity] = useState('');
+  const [regBusinessNo, setRegBusinessNo] = useState('');
+
   const [popiaConsent, setPopiaConsent] = useState(false);
   const [syncOpenCases, setSyncOpenCases] = useState(true);
 
@@ -66,6 +175,20 @@ export default function BillingAgentNominationCard({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const copyText = async (tag: string, value: string, msg?: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedTag(tag);
+      if (msg) setFeedback({ type: 'success', message: msg });
+      setTimeout(() => setCopiedTag((p) => (p === tag ? null : p)), 2200);
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Clipboard access blocked. Please select and copy the key manually.',
+      });
+    }
+  };
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -89,20 +212,30 @@ export default function BillingAgentNominationCard({
             .maybeSingle();
 
           if (lic) {
-            const summary: NominatedBillingAgentSummary = {
+            setCurrentAgent({
               id: lic.id,
               practice_name: lic.practice_name || 'Nominated Billing Company',
               contact_email: lic.contact_email ?? null,
               plan_tier: lic.plan_tier || 'BUREAU',
               agent_city: lic.agent_city ?? null,
               nominated_at: profile.bureau_nominated_at ?? null,
-            };
-            setCurrentAgent(summary);
+            });
           } else {
             setCurrentAgent(null);
           }
+
+          // Only returns an invite key if THIS user self-registered the linked bureau
+          const { data: ownInviteData, error: ownInviteErr } = await supabase.rpc(
+            'get_my_registered_bureau_office_key'
+          );
+          if (!ownInviteErr && ownInviteData && ownInviteData.office_key) {
+            setOwnBureauInvite(ownInviteData as SelfRegisteredInvite);
+          } else {
+            setOwnBureauInvite(null);
+          }
         } else {
           setCurrentAgent(null);
+          setOwnBureauInvite(null);
         }
       }
 
@@ -118,7 +251,7 @@ export default function BillingAgentNominationCard({
   }, [supabase]);
 
   useEffect(() => {
-    loadState();
+    void loadState();
   }, [loadState]);
 
   const filteredDirectory = useMemo(() => {
@@ -136,6 +269,121 @@ export default function BillingAgentNominationCard({
     e.preventDefault();
     setFeedback(null);
 
+    if (!popiaConsent) {
+      setFeedback({
+        type: 'error',
+        message:
+          'Please confirm POPIA Operator authorisation before linking a billing agent.',
+      });
+      return;
+    }
+
+    if (mode === 'register') {
+      const hasPracticeBase =
+        Boolean(providerContext?.full_name?.trim()) &&
+        Boolean(providerContext?.practice_name?.trim());
+
+      if (!practiceDetailsSaved || (providerContext && !hasPracticeBase)) {
+        setFeedback({
+          type: 'error',
+          message:
+            'Save Step 1 (Full Name and Practice Name under Practice Details) first so the new bureau links cleanly under your practice.',
+        });
+        onFocusPracticeDetails?.();
+        return;
+      }
+
+      if (regBureauName.trim().length < 2) {
+        setFeedback({
+          type: 'error',
+          message: 'Please enter the billing agent or bureau name.',
+        });
+        return;
+      }
+
+      if (!regContactEmail.trim() || !regContactEmail.includes('@')) {
+        setFeedback({
+          type: 'error',
+          message: 'Please enter a valid billing email address for your agent.',
+        });
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const { data, error } = await supabase.rpc(
+          'register_and_link_billing_agent',
+          {
+            p_bureau_name: regBureauName.trim(),
+            p_contact_email: regContactEmail.trim(),
+            p_contact_name: regContactName.trim() || null,
+            p_contact_phone: regContactPhone.trim() || null,
+            p_city: regCity.trim() || null,
+            p_registration_no: regBusinessNo.trim() || null,
+            p_consent: popiaConsent,
+            p_sync_open_cases: syncOpenCases,
+          }
+        );
+
+        if (error) {
+          setFeedback({
+            type: 'error',
+            message:
+              error.message || 'Unable to register and link billing agent.',
+          });
+          return;
+        }
+
+        const created = data as NominatedBillingAgentSummary & {
+          office_key?: string | null;
+          synced_cases_count?: number;
+        };
+
+        setCurrentAgent(created);
+        setPopiaConsent(false);
+        setConfirmRevoke(false);
+
+        if (created.office_key) {
+          const invitePayload: SelfRegisteredInvite = {
+            id: created.id,
+            practice_name: created.practice_name,
+            contact_email: created.contact_email,
+            agent_contact_name: regContactName.trim() || null,
+            agent_phone: regContactPhone.trim() || null,
+            agent_city: created.agent_city ?? null,
+            is_verified: false,
+            office_key: created.office_key,
+          };
+          setJustRegisteredInvite(invitePayload);
+          setOwnBureauInvite(invitePayload);
+        }
+
+        setRegBureauName('');
+        setRegContactName('');
+        setRegContactEmail('');
+        setRegContactPhone('');
+        setRegCity('');
+        setRegBusinessNo('');
+
+        const syncedNote =
+          created.synced_cases_count && created.synced_cases_count > 0
+            ? ` (${created.synced_cases_count} open case${
+                created.synced_cases_count === 1 ? '' : 's'
+              } routed to their queue)`
+            : '';
+
+        setFeedback({
+          type: 'success',
+          message: `Registered & linked ${created.practice_name} under your practice${syncedNote}. Share the Billing Desk key below so they can access /queue.`,
+        });
+
+        onLinkedChange?.(created);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const identifier =
       mode === 'directory' ? selectedAgentId.trim() : agentCode.trim();
 
@@ -146,15 +394,6 @@ export default function BillingAgentNominationCard({
           mode === 'directory'
             ? 'Please select a billing company from the list.'
             : 'Please enter the Bureau / Agent code provided by your billing company.',
-      });
-      return;
-    }
-
-    if (!popiaConsent) {
-      setFeedback({
-        type: 'error',
-        message:
-          'Please confirm POPIA Operator authorisation before granting database access.',
       });
       return;
     }
@@ -180,6 +419,8 @@ export default function BillingAgentNominationCard({
       };
 
       setCurrentAgent(linked);
+      setOwnBureauInvite(null);
+      setJustRegisteredInvite(null);
       setPopiaConsent(false);
       setAgentCode('');
       setSelectedAgentId('');
@@ -197,9 +438,7 @@ export default function BillingAgentNominationCard({
         message: `Database linked to ${linked.practice_name}${syncedNote}.`,
       });
 
-      if (onLinkedChange) {
-        onLinkedChange(linked);
-      }
+      onLinkedChange?.(linked);
     } finally {
       setSubmitting(false);
     }
@@ -222,6 +461,8 @@ export default function BillingAgentNominationCard({
       }
 
       setCurrentAgent(null);
+      setOwnBureauInvite(null);
+      setJustRegisteredInvite(null);
       setConfirmRevoke(false);
       setUnlinkOpenOnRevoke(false);
       setFeedback({
@@ -230,9 +471,7 @@ export default function BillingAgentNominationCard({
           'Billing agent access revoked. Future captures remain private to your account.',
       });
 
-      if (onLinkedChange) {
-        onLinkedChange(null);
-      }
+      onLinkedChange?.(null);
     } finally {
       setRevoking(false);
     }
@@ -249,6 +488,15 @@ export default function BillingAgentNominationCard({
     );
   }
 
+  const activeInvite = justRegisteredInvite || ownBureauInvite;
+  const practiceLabel = providerContext?.practice_name?.trim()
+    ? `${providerContext.practice_name.trim()}${
+        providerContext.practice_number?.trim()
+          ? ` · BHF ${providerContext.practice_number.trim()}`
+          : ''
+      }`
+    : null;
+
   return (
     <div className="rounded-xl border border-slate-700/80 bg-gradient-to-b from-[#080F24] to-[#05070a] p-5 shadow-xl">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
@@ -257,12 +505,17 @@ export default function BillingAgentNominationCard({
             <Building2 className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold tracking-wide text-slate-100 uppercase">
-              Nominated Billing Agent / Company
-            </h3>
-            <p className="text-xs text-slate-400">
-              Authorise your billing company to receive cases, query stickers, and
-              manage claims directly from your database.
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#00E5FF]">
+                STEP 2
+              </span>
+              <h3 className="text-sm font-semibold tracking-wide text-slate-100 uppercase">
+                Billing Agent / Bureau Link
+              </h3>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Select a verified bureau, enter a bureau code, or register a new
+              private billing agent directly under your practice.
             </p>
           </div>
         </div>
@@ -279,7 +532,7 @@ export default function BillingAgentNominationCard({
               currentAgent ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'
             }`}
           />
-          {currentAgent ? 'Database Linked' : 'Self-Managed / Unlinked'}
+          {currentAgent ? 'Linked to Practice' : 'Self-Managed / Unlinked'}
         </span>
       </div>
 
@@ -302,17 +555,22 @@ export default function BillingAgentNominationCard({
 
       {/* Active Billing Agent Banner */}
       {currentAgent && (
-        <div className="mt-4 rounded-lg border border-[#00E5FF]/30 bg-[#00E5FF]/5 p-4">
+        <div className="mt-4 space-y-3 rounded-lg border border-[#00E5FF]/30 bg-[#00E5FF]/5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-[#00E5FF]" />
                 <span className="text-sm font-semibold text-white">
                   {currentAgent.practice_name}
                 </span>
                 <span className="rounded border border-slate-600 bg-slate-900/90 px-2 py-0.5 text-[10px] font-medium text-slate-300 uppercase">
-                  {currentAgent.plan_tier}
+                  {currentAgent.plan_tier.replace(/_/g, ' ')}
                 </span>
+                {activeInvite && activeInvite.is_verified === false && (
+                  <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                    Private · Pending Verification
+                  </span>
+                )}
               </div>
               <div className="mt-1 space-y-0.5 text-xs text-slate-400">
                 {currentAgent.contact_email && (
@@ -349,8 +607,89 @@ export default function BillingAgentNominationCard({
             )}
           </div>
 
+          {/* Self-Registered Billing Desk Invite Card (visible ONLY to creating provider) */}
+          {activeInvite && activeInvite.office_key && (
+            <div className="rounded-lg border border-[#00E5FF]/35 bg-[#050a10] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#00E5FF] uppercase">
+                    <KeyRound className="h-3 w-3" />
+                    Billing Desk Invite Key (/queue)
+                  </span>
+                  <span className="mt-0.5 block font-mono text-sm font-bold text-white">
+                    {activeInvite.office_key}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText('own-ofc', activeInvite.office_key)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/15 px-3 py-1.5 text-xs font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25"
+                >
+                  {copiedTag === 'own-ofc' ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedTag === 'own-ofc' ? 'Copied' : 'Copy Key'}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-400">
+                Send this key to your billing agent so they can unlock{' '}
+                <code className="text-slate-200">/queue</code>. Keep it strictly
+                within your billing team.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText(
+                      'own-wa',
+                      buildAgentWhatsAppInvite(activeInvite, providerContext),
+                      'WhatsApp onboarding invite copied to clipboard.'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#00E5FF]/15 border border-[#00E5FF]/35 px-3 py-1.5 text-[11px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25"
+                >
+                  {copiedTag === 'own-wa' ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <MessageSquare className="h-3.5 w-3.5" />
+                  )}
+                  {copiedTag === 'own-wa'
+                    ? 'WhatsApp Copied'
+                    : 'Copy WhatsApp Invite'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText(
+                      'own-em',
+                      buildAgentEmailInvite(activeInvite, providerContext),
+                      'Email onboarding invite copied to clipboard.'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.06] border border-white/15 px-3 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
+                >
+                  {copiedTag === 'own-em' ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Mail className="h-3.5 w-3.5" />
+                  )}
+                  {copiedTag === 'own-em'
+                    ? 'Email Copied'
+                    : 'Copy Email Invite'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {confirmRevoke && (
-            <div className="mt-3 rounded-lg border border-rose-500/40 bg-[#05070a] p-3">
+            <div className="rounded-lg border border-rose-500/40 bg-[#05070a] p-3">
               <p className="text-xs font-medium text-rose-200">
                 Revoke {currentAgent.practice_name}&apos;s access to new case
                 submissions?
@@ -394,36 +733,61 @@ export default function BillingAgentNominationCard({
         </div>
       )}
 
-      {/* Nomination Form */}
+      {/* Mode Switcher: Directory / Code / Register New */}
       <form onSubmit={handleNominate} className="mt-4 space-y-4">
-        <div className="flex rounded-lg border border-slate-800 bg-[#05070a] p-1">
+        <div className="grid grid-cols-1 gap-1 rounded-lg border border-slate-800 bg-[#05070a] p-1 sm:grid-cols-3">
           <button
             type="button"
-            onClick={() => setMode('directory')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition ${
+            onClick={() => {
+              setMode('directory');
+              setFeedback(null);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-md py-2 px-2 text-xs font-medium transition ${
               mode === 'directory'
                 ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
             }`}
           >
-            <Search className="h-3.5 w-3.5" />
-            Verified Billing Companies ({directoryAgents.length})
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              Directory ({directoryAgents.length})
+            </span>
           </button>
+
           <button
             type="button"
-            onClick={() => setMode('code')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition ${
+            onClick={() => {
+              setMode('code');
+              setFeedback(null);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-md py-2 px-2 text-xs font-medium transition ${
               mode === 'code'
                 ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
             }`}
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            Enter Bureau / Agent Code
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Bureau Code</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMode('register');
+              setFeedback(null);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-md py-2 px-2 text-xs font-medium transition ${
+              mode === 'register'
+                ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            <PlusCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Register New Agent</span>
           </button>
         </div>
 
-        {mode === 'directory' ? (
+        {mode === 'directory' && (
           <div className="space-y-2.5">
             <div className="relative">
               <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-400" />
@@ -438,16 +802,23 @@ export default function BillingAgentNominationCard({
 
             {filteredDirectory.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-700 bg-[#05070a]/70 p-3 text-center text-xs text-slate-400">
-                No matching directory billing companies found. Switch to{' '}
+                No matching verified companies found. Enter a{' '}
                 <button
                   type="button"
                   onClick={() => setMode('code')}
                   className="font-semibold text-[#00E5FF] underline"
                 >
-                  Enter Bureau / Agent Code
+                  Bureau Code
                 </button>{' '}
-                if your bureau gave you an <code className="text-slate-200">MB-OFC-</code> or{' '}
-                <code className="text-slate-200">MB-CTB-</code> code.
+                or{' '}
+                <button
+                  type="button"
+                  onClick={() => setMode('register')}
+                  className="font-semibold text-[#00E5FF] underline"
+                >
+                  register your own agent / bureau
+                </button>
+                .
               </div>
             ) : (
               <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
@@ -483,7 +854,9 @@ export default function BillingAgentNominationCard({
               </div>
             )}
           </div>
-        ) : (
+        )}
+
+        {mode === 'code' && (
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-300">
               Billing Company Code (<code className="text-[#00E5FF]">MB-OFC-...</code> or{' '}
@@ -496,6 +869,126 @@ export default function BillingAgentNominationCard({
               placeholder="e.g. MB-OFC-ICAN-2026"
               className="w-full rounded-lg border border-slate-700 bg-[#05070a] px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 uppercase focus:border-[#00E5FF] focus:outline-none"
             />
+          </div>
+        )}
+
+        {mode === 'register' && (
+          <div className="space-y-3 rounded-lg border border-slate-700/80 bg-[#05070a]/90 p-3.5">
+            {!practiceDetailsSaved ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  Save Step 1 (Practice Details) first so this bureau links under your practice.
+                </span>
+                {onFocusPracticeDetails && (
+                  <button
+                    type="button"
+                    onClick={onFocusPracticeDetails}
+                    className="font-semibold underline text-amber-100"
+                  >
+                    Go to Step 1 ↑
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-lg border border-[#00E5FF]/25 bg-[#00E5FF]/5 px-3 py-2 text-[11px] text-slate-300">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" />
+                <span>
+                  Will link privately under:{' '}
+                  <strong className="text-white">
+                    {practiceLabel || providerContext?.full_name || 'Your Practice'}
+                  </strong>
+                  . Hidden from the public directory until verified by MediBurgh.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Billing Agent / Bureau Name *
+                </label>
+                <input
+                  type="text"
+                  value={regBureauName}
+                  onChange={(e) => setRegBureauName(e.target.value)}
+                  placeholder="e.g. East Rand Medical Billing"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Billing Email (for /queue Login) *
+                </label>
+                <input
+                  type="email"
+                  value={regContactEmail}
+                  onChange={(e) => setRegContactEmail(e.target.value)}
+                  placeholder="accounts@billingagent.co.za"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-400">
+                  Primary Contact Person
+                </label>
+                <input
+                  type="text"
+                  value={regContactName}
+                  onChange={(e) => setRegContactName(e.target.value)}
+                  placeholder="e.g. Sanet van der Merwe"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-400">
+                  Phone / WhatsApp Number
+                </label>
+                <input
+                  type="tel"
+                  value={regContactPhone}
+                  onChange={(e) => setRegContactPhone(e.target.value)}
+                  placeholder="e.g. 082 555 1234"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-400">
+                  City / Region
+                </label>
+                <input
+                  type="text"
+                  value={regCity}
+                  onChange={(e) => setRegCity(e.target.value)}
+                  placeholder="e.g. Springs / Johannesburg"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-400">
+                  Company Reg / BHF Bureau No (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={regBusinessNo}
+                  onChange={(e) => setRegBusinessNo(e.target.value)}
+                  placeholder="Optional reference"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080F24]/50 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-400">
+              Your current monthly case quota carries over automatically — creating
+              a private bureau generates a dedicated{' '}
+              <code className="text-[#00E5FF]">MB-OFC-...</code> desk key immediately
+              and flags it for verification in MediBurgh Admin.
+            </p>
           </div>
         )}
 
@@ -529,10 +1022,10 @@ export default function BillingAgentNominationCard({
           </label>
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <button
             type="button"
-            onClick={loadState}
+            onClick={() => void loadState()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -546,10 +1039,16 @@ export default function BillingAgentNominationCard({
           >
             {submitting ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : mode === 'register' ? (
+              <PlusCircle className="h-3.5 w-3.5" />
             ) : (
               <Link2 className="h-3.5 w-3.5" />
             )}
-            {currentAgent ? 'Switch Billing Agent' : 'Link Billing Agent'}
+            {mode === 'register'
+              ? 'Register & Link Under My Practice'
+              : currentAgent
+              ? 'Switch Billing Agent'
+              : 'Link Billing Agent'}
           </button>
         </div>
       </form>
