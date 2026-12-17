@@ -29,12 +29,18 @@ function maskEmail(email: string): string {
   return `${local.slice(0, 2)}••••${local.slice(-1)}${domain}`;
 }
 
-function normalizePhoneDigits(raw: string): string {
+function buildPhoneVariants(raw: string): string[] {
   const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('27') && digits.length === 11) {
-    return `0${digits.slice(2)}`;
+  if (!digits) return [];
+  const variants = new Set<string>([raw.trim(), digits]);
+  if (digits.startsWith('0') && digits.length === 10) {
+    variants.add(`27${digits.slice(1)}`);
+    variants.add(`+27${digits.slice(1)}`);
+  } else if (digits.startsWith('27') && digits.length === 11) {
+    variants.add(`0${digits.slice(2)}`);
+    variants.add(`+${digits}`);
   }
-  return digits;
+  return Array.from(variants);
 }
 
 export async function POST(req: NextRequest) {
@@ -81,14 +87,15 @@ export async function POST(req: NextRequest) {
 
     const compactUpper = rawIdentifier.replace(/\s+/g, '').toUpperCase();
     const digitsOnly = rawIdentifier.replace(/\D/g, '');
-    const normalizedPhone = normalizePhoneDigits(rawIdentifier);
+    const phoneVariants = buildPhoneVariants(rawIdentifier);
 
+    // Search profiles by HPCSA number, BHF practice number, or cellphone
     const { data: candidates, error: queryError } = await supabase
       .from('profiles')
       .select(
         'id, full_name, practice_name, practice_number, hpcsa_number, cellphone, contact_email'
       )
-      .limit(500);
+      .limit(200);
 
     if (queryError) {
       return NextResponse.json(
@@ -104,22 +111,18 @@ export async function POST(req: NextRequest) {
       const bhf = String(row.practice_number || '')
         .replace(/\s+/g, '')
         .toUpperCase();
-      const cellNorm = normalizePhoneDigits(String(row.cellphone || ''));
+      const cellDigits = String(row.cellphone || '').replace(/\D/g, '');
 
-      if (
-        hpcsa &&
-        (hpcsa === compactUpper ||
-          (digitsOnly.length >= 5 && hpcsa.endsWith(digitsOnly)))
-      ) {
+      if (hpcsa && (hpcsa === compactUpper || (digitsOnly.length >= 5 && hpcsa.endsWith(digitsOnly)))) {
+        return true;
+      }
+      if (bhf && (bhf === compactUpper || (digitsOnly.length >= 5 && bhf === digitsOnly))) {
         return true;
       }
       if (
-        bhf &&
-        (bhf === compactUpper || (digitsOnly.length >= 5 && bhf === digitsOnly))
+        cellDigits.length >= 9 &&
+        phoneVariants.some((v) => v.replace(/\D/g, '') === cellDigits)
       ) {
-        return true;
-      }
-      if (normalizedPhone.length >= 9 && cellNorm === normalizedPhone) {
         return true;
       }
       return false;

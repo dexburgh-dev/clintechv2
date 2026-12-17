@@ -432,7 +432,7 @@ export default function OfficeQueuePage() {
 
     if (cleaned.startsWith('MB-CTB-')) {
       setKeyError(
-        'That is a Practitioner Capture Key (MB-CTB-...). Bureau clerks must enter the Office Queue Key (MB-OFC-...) issued to your bureau.'
+        'That is a Practitioner Capture Key (MB-OFC-5632DCD7E6B5). Bureau clerks must enter the Office Queue Key (MB-OFC-...) issued to your bureau.'
       );
       return;
     }
