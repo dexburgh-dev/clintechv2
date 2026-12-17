@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Stethoscope,
   Unlock,
+  UserCog,
   X,
   ZoomIn,
   ZoomOut,
@@ -37,6 +38,7 @@ import {
 import { createClient } from '@/lib/supabase/client';
 import CaseThread, { MessageKind } from '@/components/CaseThread';
 import { PracticeSettingsModal } from '@/components/PracticeSettingsModal';
+import { ClientProfileModal } from '@/components/ClientProfileModal';
 
 type CaseStatus = 'DRAFT' | 'SUBMITTED' | 'IN_REVIEW' | 'QUERIED' | 'BILLED' | string;
 
@@ -94,7 +96,10 @@ interface BureauCaseRow {
 interface OfficeProfile {
   id: string;
   full_name: string | null;
+  practice_name: string | null;
   role: string | null;
+  setup_account_type: string | null;
+  practice_setup_completed_at: string | null;
   bureau_license_id: string | null;
 }
 
@@ -118,6 +123,45 @@ interface MonthEndReportRow {
   acknowledged_by?: string | null;
   office_note?: string | null;
   created_at: string;
+}
+
+function getLoadedRoleMeta(profile: OfficeProfile | null): {
+  label: string;
+  badgeClass: string;
+  isOffice: boolean;
+} {
+  const role = (profile?.role || 'client').toLowerCase();
+  const setupType = (profile?.setup_account_type || '').toLowerCase();
+
+  if (role === 'admin') {
+    return {
+      label: 'Loaded as: Administrator',
+      badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+      isOffice: true,
+    };
+  }
+
+  if (role === 'staff') {
+    return {
+      label: 'Loaded as: Office Admin (Bureau Clerk)',
+      badgeClass: 'bg-[#00D2C6]/15 text-[#00D2C6] border-[#00D2C6]/35',
+      isOffice: true,
+    };
+  }
+
+  if (role === 'office' || setupType === 'office_admin') {
+    return {
+      label: 'Loaded as: Office Admin',
+      badgeClass: 'bg-[#00D2C6]/15 text-[#00D2C6] border-[#00D2C6]/35',
+      isOffice: true,
+    };
+  }
+
+  return {
+    label: 'Loaded as: Medical Practitioner',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+    isOffice: false,
+  };
 }
 
 function getSnapshotField(row: BureauCaseRow, key: string): string {
@@ -184,9 +228,10 @@ export default function OfficeQueuePage() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [profile, setProfile] = useState<OfficeProfile | null>(null);
 
-  // Bureau MB-OFC-... key activation modal / lock screen
+  // Modals
   const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
   const [showPracticeSettings, setShowPracticeSettings] = useState<boolean>(false);
+  const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [officeKeyInput, setOfficeKeyInput] = useState<string>('');
   const [activatingKey, setActivatingKey] = useState<boolean>(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -222,8 +267,14 @@ export default function OfficeQueuePage() {
   const [acknowledgingId, setAcknowledgingId] = useState<string | null>(null);
 
   const hasOfficeAccess = Boolean(
-    profile && (profile.role === 'office' || profile.role === 'admin') && profile.bureau_license_id
+    profile &&
+      (profile.role === 'office' ||
+        profile.role === 'staff' ||
+        profile.role === 'admin') &&
+      profile.bureau_license_id
   );
+
+  const roleMeta = useMemo(() => getLoadedRoleMeta(profile), [profile]);
 
   const copyText = async (label: string, value: string) => {
     if (!value) return;
@@ -236,34 +287,41 @@ export default function OfficeQueuePage() {
     }
   };
 
-  const loadSessionAndProfile = useCallback(async () => {
-    setBooting(true);
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  const loadSessionAndProfile = useCallback(
+    async (silent = false) => {
+      if (!silent) setBooting(true);
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
 
-    if (!user) {
-      setUserId(null);
-      setProfile(null);
-      setBooting(false);
-      return;
-    }
+        if (!user) {
+          setUserId(null);
+          setProfile(null);
+          return;
+        }
 
-    setUserId(user.id);
-    setUserEmail(user.email || null);
+        setUserId(user.id);
+        setUserEmail(user.email || null);
 
-    const { data: prof } = await supabase
-      .from('profiles')
-      .select('id, full_name, role, bureau_license_id')
-      .eq('id', user.id)
-      .maybeSingle();
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select(
+            'id, full_name, practice_name, role, setup_account_type, practice_setup_completed_at, bureau_license_id'
+          )
+          .eq('id', user.id)
+          .maybeSingle();
 
-    setProfile((prof as OfficeProfile | null) || null);
-    setBooting(false);
-  }, [supabase]);
+        setProfile((prof as OfficeProfile | null) || null);
+      } finally {
+        if (!silent) setBooting(false);
+      }
+    },
+    [supabase]
+  );
 
   useEffect(() => {
-    void loadSessionAndProfile();
+    void loadSessionAndProfile(false);
   }, [loadSessionAndProfile]);
 
   const loadUnreadCounts = useCallback(async () => {
@@ -283,7 +341,7 @@ export default function OfficeQueuePage() {
     if (!hasOfficeAccess) return;
     setLoadingCases(true);
 
-    // Primary read from Migration 007's public.bureau_case_queue view
+    // Primary read from public.bureau_case_queue view
     const { data, error } = await supabase
       .from('bureau_case_queue')
       .select('*')
@@ -432,7 +490,7 @@ export default function OfficeQueuePage() {
 
     if (cleaned.startsWith('MB-CTB-')) {
       setKeyError(
-        'That is a Practitioner Capture Key (MB-OFC-5632DCD7E6B5). Bureau clerks must enter the Office Queue Key (MB-OFC-...) issued to your bureau.'
+        'That is a Practitioner Capture Key (MB-CTB-...). Bureau clerks must enter the Office Queue Key (MB-OFC-...) issued to your bureau.'
       );
       return;
     }
@@ -440,14 +498,14 @@ export default function OfficeQueuePage() {
     setActivatingKey(true);
     setKeyError(null);
 
-    // Call Migration 007 upgrade_to_office_with_bureau_key (handles p_key or p_office_key signature)
+    // Call Migration 015 upgrade_to_office_with_bureau_key using p_office_key directly
     let rpcRes = await supabase.rpc('upgrade_to_office_with_bureau_key', {
-      p_key: cleaned,
+      p_office_key: cleaned,
     });
 
     if (rpcRes.error?.code === 'PGRST202') {
       rpcRes = await supabase.rpc('upgrade_to_office_with_bureau_key', {
-        p_office_key: cleaned,
+        p_key: cleaned,
       });
     }
 
@@ -460,10 +518,11 @@ export default function OfficeQueuePage() {
       return;
     }
 
+    await supabase.auth.refreshSession();
     setOfficeKeyInput('');
     setShowKeyModal(false);
     setActivatingKey(false);
-    await loadSessionAndProfile();
+    await loadSessionAndProfile(true);
   };
 
   const handleUpdateCaseStatus = async (nextStatus: CaseStatus) => {
@@ -605,7 +664,9 @@ export default function OfficeQueuePage() {
   }, [cases, practitionerFilter, searchQuery, statusFilter, unreadMap]);
 
   const stats = useMemo(() => {
-    const submitted = cases.filter((c) => c.status === 'SUBMITTED' || c.status === 'IN_REVIEW').length;
+    const submitted = cases.filter(
+      (c) => c.status === 'SUBMITTED' || c.status === 'IN_REVIEW'
+    ).length;
     const queried = cases.filter((c) => c.status === 'QUERIED').length;
     const billed = cases.filter((c) => c.status === 'BILLED').length;
     const unreadThreads = Object.keys(unreadMap).length;
@@ -712,7 +773,7 @@ export default function OfficeQueuePage() {
     );
   }
 
-  // Unauthenticated or non-bureau user gate (requires MB-OFC-... key)
+  // Unauthenticated or non-bureau / unlinked user gate (requires MB-OFC-... key)
   if (!userId || !hasOfficeAccess) {
     return (
       <div className="min-h-screen bg-[#08080B] text-slate-100 flex items-center justify-center p-4">
@@ -748,9 +809,39 @@ export default function OfficeQueuePage() {
             </div>
           ) : (
             <form onSubmit={handleActivateOfficeKey} className="space-y-4">
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 text-xs text-slate-300 space-y-1">
-                <p className="text-slate-400">Signed in as:</p>
-                <p className="font-mono text-[#00D2C6]">{userEmail}</p>
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 text-xs text-slate-300 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-slate-400">Signed in as:</p>
+                    <p className="font-mono text-[#00D2C6]">{userEmail}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:border-[#00D2C6]/45 hover:text-white transition"
+                  >
+                    <UserCog className="w-3.5 h-3.5 text-[#00D2C6]" />
+                    <span>My Details</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-2">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${roleMeta.badgeClass}`}
+                  >
+                    {roleMeta.isOffice ? (
+                      <Building2 className="w-3 h-3" />
+                    ) : (
+                      <Stethoscope className="w-3 h-3" />
+                    )}
+                    {roleMeta.label}
+                  </span>
+                  {profile?.practice_name && (
+                    <span className="text-[11px] text-slate-400 truncate max-w-[160px]">
+                      {profile.practice_name}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -773,8 +864,9 @@ export default function OfficeQueuePage() {
               </div>
 
               {keyError && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
-                  {keyError}
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{keyError}</span>
                 </div>
               )}
 
@@ -790,9 +882,54 @@ export default function OfficeQueuePage() {
                 )}
                 <span>Unlock Bureau Queue</span>
               </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
+                <div className="flex items-center gap-3">
+                  {!roleMeta.isOffice && (
+                    <Link
+                      href="/capture"
+                      className="text-sky-300 hover:underline font-medium"
+                    >
+                      Go to /capture
+                    </Link>
+                  )}
+                  {profile?.role === 'admin' && (
+                    <Link
+                      href="/admin"
+                      className="text-emerald-300 hover:underline font-medium"
+                    >
+                      Open /admin
+                    </Link>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await supabase.auth.signOut();
+                    window.location.href = '/';
+                  }}
+                  className="inline-flex items-center gap-1.5 text-slate-400 hover:text-rose-300 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             </form>
           )}
         </div>
+
+        {userId && (
+          <ClientProfileModal
+            supabase={supabase}
+            userId={userId}
+            open={showProfileModal}
+            onClose={() => setShowProfileModal(false)}
+            onSaved={() => {
+              void loadSessionAndProfile(true);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -807,28 +944,49 @@ export default function OfficeQueuePage() {
               <Layers className="w-4 h-4 text-[#00D2C6]" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">
                   ClinTechBills · Bureau Queue
                 </h1>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00D2C6]/15 text-[#00D2C6] border border-[#00D2C6]/30">
                   DISCIPLINE 075
                 </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${roleMeta.badgeClass}`}
+                >
+                  {roleMeta.isOffice ? (
+                    <Building2 className="w-3 h-3" />
+                  ) : (
+                    <Stethoscope className="w-3 h-3" />
+                  )}
+                  {roleMeta.label}
+                </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {profile?.full_name || userEmail} · Live Bureau Reconciliation Desk
+                {profile?.full_name || userEmail}
+                {profile?.practice_name ? ` · ${profile.practice_name}` : ''} · Live Bureau
+                Reconciliation Desk
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00D2C6]/10 border border-[#00D2C6]/35 text-xs font-medium text-[#00D2C6] hover:bg-[#00D2C6]/20 transition"
+            >
+              <UserCog className="w-3.5 h-3.5" />
+              <span>My Details</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowPracticeSettings(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:border-[#00D2C6]/40 hover:text-white transition"
             >
               <Settings2 className="w-3.5 h-3.5 text-[#00D2C6]" />
-              <span>Practice Setup</span>
+              <span>Capture Fields</span>
             </button>
 
             <button
@@ -851,7 +1009,9 @@ export default function OfficeQueuePage() {
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-slate-300 hover:text-white transition"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingCases ? 'animate-spin text-[#00D2C6]' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingCases ? 'animate-spin text-[#00D2C6]' : ''}`}
+              />
               <span>Sync</span>
             </button>
 
@@ -862,6 +1022,7 @@ export default function OfficeQueuePage() {
                 window.location.href = '/';
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-slate-400 hover:text-rose-300 transition"
+              title="Sign Out"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>
@@ -1359,7 +1520,7 @@ export default function OfficeQueuePage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-xl border border-white/10 bg-[#0F141F] p-4 space-y-2 text-xs">
                 <p className="text-[11px] font-mono uppercase text-slate-400">
-                  Patient & Medical Scheme
+                  Patient &amp; Medical Scheme
                 </p>
                 <p>
                   <span className="text-slate-500">DOB / ID: </span>
@@ -1392,7 +1553,7 @@ export default function OfficeQueuePage() {
 
               <div className="rounded-xl border border-white/10 bg-[#0F141F] p-4 space-y-2 text-xs">
                 <p className="text-[11px] font-mono uppercase text-slate-400">
-                  Theatre & Diagnostic Coding
+                  Theatre &amp; Diagnostic Coding
                 </p>
                 <p>
                   <span className="text-slate-500">Hospital: </span>
@@ -1666,17 +1827,28 @@ export default function OfficeQueuePage() {
           </div>
         </div>
       )}
-      {/* Practice & Capture Field Setup Modal */}
+
+      {/* Capture Field Configuration Modal */}
       <PracticeSettingsModal
         open={showPracticeSettings}
         onClose={() => setShowPracticeSettings(false)}
         userId={userId}
-        userEmail={userEmail || ""}
+        userEmail={userEmail || ''}
         onSaved={() => {
-          void loadSessionAndProfile();
+          void loadSessionAndProfile(true);
         }}
       />
 
+      {/* Practice Details Review / Edit & Role Badge Modal */}
+      <ClientProfileModal
+        supabase={supabase}
+        userId={userId}
+        open={showProfileModal}
+        onClose={() => setShowProfileModal(false)}
+        onSaved={() => {
+          void loadSessionAndProfile(true);
+        }}
+      />
     </div>
   );
 }
